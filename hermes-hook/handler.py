@@ -48,5 +48,6 @@ async def handle(event_type: str, context: dict) -> None:
         INBOX.parent.mkdir(parents=True, exist_ok=True)
         with INBOX.open("a") as f:
             f.write(json.dumps(entry) + "\n")
+        logger.debug("mirrored Hermes reply to %s", INBOX)
     except Exception as e:
         logger.error("failed to write to %s: %s", INBOX, e)

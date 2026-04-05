@@ -1,162 +1,89 @@
 ---
 name: hermes-chat
 description: >
-  Send and receive messages with a locally running Hermes Agent (Nous Research)
-  via its OpenAI-compatible HTTP API at http://127.0.0.1:8642. Use this skill
-  whenever the user wants to chat with Hermes, ask Hermes something, send a
-  message to Hermes, or pull messages back from Hermes. Also trigger on phrases
-  like "ask my local agent", "ask my local LLM", "talk to my agent", "what did
-  my local agent say", "check the hermes inbox", or any reference to the
-  hermes-agent running on their machine. Handles session continuity (so
-  multi-turn chats chain properly), keeps a local transcript, and reads an
-  async mailbox for messages Hermes pushes back unprompted.
+  Send messages to and receive replies from a locally running Hermes Agent
+  (Nous Research). Supports synchronous chat via Hermes's OpenAI-compatible API,
+  asynchronous inbox for background notifications pushed from Hermes, per-session
+  transcript history, and multi-session management.
+category: integration
+triggers:
+  - "ask hermes"
+  - "ask my local agent"
+  - "ask my local LLM"
+  - "chat with hermes"
+  - "chat to hermes"
+  - "send to hermes"
+  - "talk to hermes"
+  - "check hermes inbox"
+  - "what did hermes say"
+  - "hermes inbox"
+  - "new chat with hermes"
+  - "start a new chat with hermes"
+  - "hermes status"
+  - "hermes models"
 ---
 
-# Hermes Chat
+# hermes-chat
 
-This skill talks to a **Hermes Agent** (https://github.com/NousResearch/hermes-agent)
-running locally. Hermes exposes an OpenAI-compatible API on `http://127.0.0.1:8642`
-when its gateway is running with the `api_server` platform enabled.
+## What this skill does
 
-All interaction goes through a bundled helper script:
-`~/.claude/skills/hermes-chat/scripts/hermes_chat.py`.
+Bridges Claude Code to a local Hermes Agent instance over HTTP. Provides:
 
-Use it directly from Bash. It handles session ids, transcripts, and the async
-inbox so you don't have to hand-build curl requests or track state yourself.
+- **Synchronous chat** — POST to Hermes's OpenAI-compatible API, get a reply in real time
+- **Async inbox** — read messages Hermes pushed via the `claude-inbox` hook
+- **Session continuity** — consecutive calls share the same session ID so Hermes retains context
+- **Local transcript** — JSONL history file Claude can read without a round trip
 
-## What the user probably wants
+## Prerequisites
 
-- **"ask hermes X"**, **"send X to hermes"**, **"chat with my local agent"** →
-  `send` a message, print the reply.
-- **"what did hermes say?"**, **"check hermes inbox"**, **"any messages?"** →
-  `check` the async mailbox.
-- **"show the hermes conversation"**, **"what have we been talking about"** →
-  `history`.
-- **"start a new chat with hermes"**, **"reset the conversation"** →
-  `new-session`.
-
-Default to stateful chat with session continuity (it's what the user wants 99% of
-the time). Only use a new session when the user explicitly asks to reset or
-switch topics cleanly.
-
-## Quickstart
-
-```bash
-# Send a message (creates a session on first use, chains after that).
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py send "hey hermes, what's up?"
-
-# Send another message — same session, Hermes remembers context.
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py send "and what did I just ask you?"
-
-# Check for unsolicited messages Hermes pushed to the mailbox.
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check
-
-# Show recent turns in the current session.
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py history --last 5
-
-# Start fresh.
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py new-session
-
-# Sanity check: server reachable, key set, current session, etc.
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py status
-```
+- `hermes gateway` must be running with `api_server` platform enabled
+- `hermes_chat.py status` must return `server: ok`
 
 ## Subcommands
 
-| Command | What it does |
-|---|---|
-| `send <message>` | Send via `POST /v1/chat/completions` with `X-Hermes-Session-Id` header, append both sides to the local transcript, print Hermes's reply. |
-| `check` | Print new lines from `~/.hermes-chat/inbox.jsonl` (async messages Hermes pushed). Advances a read cursor so repeated calls only show new entries. `--all` shows everything; `--peek` shows without advancing. |
-| `history [--last N]` | Print local transcript for the current session. |
-| `new-session [name]` | Start a fresh session (optional name; random id if omitted). |
-| `session` | Print current session id. |
-| `status` | Health check: is the server up? Is an API key set? Current session? |
-| `models` | List models the Hermes API reports. |
+| Command | Description |
+|---------|-------------|
+| `send <msg>` | Send message, print Hermes reply, append both turns to transcript |
+| `check` | Print new inbox entries since last read (`--all` for everything, `--peek` to read without advancing cursor) |
+| `history --last N` | Print last N turns from local transcript |
+| `new-session [name]` | Start a fresh session (random ID if no name given) |
+| `session` | Print current session ID |
+| `status` | Health check: server reachable, API key status, current session |
+| `models` | List models Hermes API reports as available |
 
-Flags that work on any subcommand:
-- `--base-url URL` — override server (defaults to `HERMES_BASE_URL` env var or `http://127.0.0.1:8642`).
-- `--model NAME` — override model (defaults to `HERMES_MODEL` env var or `hermes`).
+## Environment variables
 
-## How sessions and the transcript work
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `HERMES_BASE_URL` | `http://127.0.0.1:8642` | Hermes API address |
+| `HERMES_MODEL` | `hermes-agent` | Model name Hermes advertises |
+| `HERMES_API_KEY` / `API_SERVER_KEY` | _(unset)_ | Bearer token if Hermes requires auth |
+| `HERMES_TIMEOUT` | `900` | HTTP timeout in seconds (15 min default for long tool chains) |
+| `HERMES_CHAT_DIR` | `~/.hermes-chat` | State directory |
 
-- The active session id lives at `~/.hermes-chat/current_session`.
-- Each session gets its own transcript at `~/.hermes-chat/sessions/<id>.jsonl`,
-  one line per turn with `{ts, role, content}`.
-- The session id is also passed to Hermes as `X-Hermes-Session-Id` so Hermes
-  keeps server-side conversation memory aligned with the local log.
+## Examples
 
-If Hermes seems to have forgotten context, check `status` and verify the same
-session id is being reused across calls.
-
-## How the async inbox works (Hermes → Claude push)
-
-Hermes writes JSONL entries to `~/.hermes-chat/inbox.jsonl`. The `check`
-subcommand reads new entries since the last read (tracked via a cursor file).
-
-Each entry looks like:
-```json
-{"ts": 1712300000, "from": "hermes", "platform": "telegram", "content": "..."}
+```
+ask hermes what's on my calendar today
+chat with hermes about the new feature
+check hermes inbox
+what did hermes say
+start a new chat with hermes called "debug-session"
 ```
 
-There are **two ways** Hermes pushes to the inbox, both wired up on this
-machine:
+## Health check
 
-### 1. Gateway hook — captures all agent replies automatically
-
-`~/.hermes/hooks/claude-inbox/` listens on the `agent:end` event. Every time
-Hermes finishes replying to a message on any gateway platform (Telegram,
-Discord, Signal, etc.), the reply gets mirrored to the inbox. The `api_server`
-platform is filtered out because Claude already receives those replies
-synchronously in the HTTP response — mirroring them would just duplicate.
-
-### 2. Explicit `message-claude` skill — for deliberate pushes
-
-Hermes has a `message-claude` skill that runs `~/.hermes-chat/bin/message-claude`.
-Use this when you want Hermes to proactively send Claude something — e.g.,
-"report back to me when the deploy finishes" becomes:
-1. Claude sends: "run the deploy, then use message-claude to report the result"
-2. Hermes runs the deploy autonomously
-3. Hermes invokes message-claude with the result
-4. Claude's next `check` shows the report
-
-From Hermes's side:
 ```bash
-~/.hermes-chat/bin/message-claude "deploy finished — 3 tests failed"
+python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py status
 ```
 
-## Config & auth
+Expected: `server: ok ({'status': 'ok', 'platform': 'hermes-agent'})`
 
-- **Base URL**: defaults to `http://127.0.0.1:8642`. Override via
-  `HERMES_BASE_URL` env var or `--base-url`.
-- **API key**: if the Hermes server has `API_SERVER_KEY` set, export the
-  matching key as `HERMES_API_KEY` (or `API_SERVER_KEY`) in your shell.
-  Otherwise no auth header is sent (fine for localhost-only setups).
-- **Model**: defaults to `hermes`. If that 404s, run the `models` subcommand
-  to see what Hermes actually advertises and override with `--model` or
-  `HERMES_MODEL`.
-- **State dir**: defaults to `~/.hermes-chat/`. Override via
-  `HERMES_CHAT_DIR` env var.
+If `server: DOWN` — confirm `hermes gateway` is running and `platforms.api_server.enabled: true` in `~/.hermes/config.yaml`.
 
 ## Troubleshooting
 
-**`status` reports server DOWN.** The gateway isn't running the API server.
-Open another terminal and run:
-```bash
-hermes gateway
-```
-and confirm `api_server.enabled: true` in `~/.hermes/config.yaml`.
-
-**`HTTP 401`**: API_SERVER_KEY is set on Hermes but `HERMES_API_KEY` isn't in
-your env. Export it and retry.
-
-**`HTTP 404` from `/v1/chat/completions`**: run `models` to see the real model
-id and pass `--model <id>`.
-
-**Hermes doesn't remember prior messages.** Sessions are per-invocation only
-if you keep calling `new-session`. Check `session` — the same id should persist
-across `send` calls.
-
-**Async inbox is always empty.** The push side isn't wired up yet; see
-"How the async inbox works" above. Until then, you can simulate a push by
-manually appending a JSONL line to `~/.hermes-chat/inbox.jsonl`, which is
-useful for testing the `check` path.
+- **HTTP 401**: `API_SERVER_KEY` is set on Hermes. Export `HERMES_API_KEY` in your environment.
+- **HTTP 404 on /v1/chat/completions**: Run `models` subcommand to find the correct model name, then `export HERMES_MODEL=<id>`.
+- **Hermes doesn't remember prior turns**: Check `session` subcommand. Same ID must persist across calls unless you ran `new-session`.
+- **Inbox always empty**: No non-`api_server` platform has produced messages. Test manually: `~/.hermes-chat/bin/message-claude "ping"` then `python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check`.

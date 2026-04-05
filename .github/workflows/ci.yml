@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Shell lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shellcheck install
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Run shellcheck
+        run: shellcheck ~/hermes-claude-bridge/install.sh ~/hermes-claude-bridge/bin/message-claude
+
+  test-bash:
+    name: Bash smoke tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run bash tests
+        run: bash ~/hermes-claude-bridge/tests/test_message_claude.sh
+
+  test-python:
+    name: Python unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Run Python tests
+        run: |
+          cd ~/hermes-claude-bridge
+          python3 -m pytest tests/test_hermes_chat.py -v --tb=short
+
+  install-dry-run:
+    name: Install dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dry-run install
+        run: |
+          cd ~/hermes-claude-bridge
+          ./install.sh --dry-run
