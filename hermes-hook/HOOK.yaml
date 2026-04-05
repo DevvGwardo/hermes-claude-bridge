@@ -1,0 +1,7 @@
+name: claude-inbox
+description: >
+  Write Hermes agent responses to ~/.hermes-chat/inbox.jsonl so Claude Code's
+  hermes-chat skill can surface them via its `check` command. Skips the
+  api_server platform to avoid echoing Claude's own outbound messages back.
+events:
+  - agent:end

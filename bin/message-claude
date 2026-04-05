@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# message-claude — append a message to the Claude Code inbox.
+#
+# Usage:
+#   message-claude "your message here"
+#   echo "your message" | message-claude
+#
+# The message is written as one JSONL line to ~/.hermes-chat/inbox.jsonl.
+# Claude Code's hermes-chat skill reads new entries with:
+#   python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check
+#
+# Optional env vars:
+#   HERMES_CHAT_DIR     override ~/.hermes-chat
+#   MESSAGE_CLAUDE_FROM label shown in Claude's inbox (default: hermes)
+set -euo pipefail
+
+STATE_DIR="${HERMES_CHAT_DIR:-$HOME/.hermes-chat}"
+INBOX="$STATE_DIR/inbox.jsonl"
+FROM="${MESSAGE_CLAUDE_FROM:-hermes}"
+
+# Accept message from argv or stdin.
+if [ "$#" -gt 0 ]; then
+    MSG="$*"
+else
+    MSG="$(cat)"
+fi
+
+if [ -z "${MSG// }" ]; then
+    echo "message-claude: refusing to send empty message" >&2
+    exit 2
+fi
+
+mkdir -p "$STATE_DIR"
+
+# JSON-encode the message using python (handles quotes, newlines, unicode correctly).
+ENTRY=$(FROM="$FROM" python3 -c '
+import json, os, sys, time
+print(json.dumps({
+    "ts": int(time.time()),
+    "from": os.environ["FROM"],
+    "platform": "message-claude",
+    "content": sys.argv[1],
+}))
+' "$MSG")
+
+echo "$ENTRY" >> "$INBOX"
+echo "delivered to Claude inbox ($(wc -l < "$INBOX" | tr -d ' ') total entries)"
