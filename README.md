@@ -1,128 +1,153 @@
-# hermes-claude-bridge
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-Active-brightgreen.svg" alt="Status">
+  <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-blue.svg" alt="Python">
+  <img src="https://img.shields.io/badge/Claude%20Code-Integrated-purple.svg" alt="Claude Code">
+  <img src="https://img.shields.io/badge/Hermes%20Agent-v0.6.0%2B-orange.svg" alt="Hermes Agent">
+</p>
 
-Bidirectional chat between **[Claude Code](https://claude.com/claude-code)** and a
-local **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (Nous Research).
+<h1 align="center">🌉 Hermes-Claude Bridge</h1>
+<p align="center">Bidirectional chat bridge between Claude Code and Hermes Agent (Nous Research)</p>
 
-- **Claude → Hermes**: synchronous HTTP via Hermes's OpenAI-compatible API, with
-  session continuity so multi-turn conversations chain cleanly.
-- **Hermes → Claude**: async JSONL mailbox that Hermes writes to either
-  automatically (for replies it makes on other platforms like Telegram/Discord)
-  or deliberately (via a `message-claude` skill it gets taught).
+---
 
-Claude Code gets a `hermes-chat` skill; Hermes gets a `message-claude` skill
-plus a gateway hook. Both ends are small, the state lives in `~/.hermes-chat/`.
+## 🔗 Overview
 
-## How it works
+The Hermes-Claude Bridge creates a seamless communication channel between **[Claude Code](https://claude.com/claude-code)** and a local **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (Nous Research). This enables:
 
+- **Claude → Hermes**: Synchronous HTTP via Hermes's OpenAI-compatible API with session continuity
+- **Hermes → Claude**: Asynchronous JSONL mailbox for automatic and explicit message passing
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart TD
+    subgraph Claude_Code[Claude Code Environment]
+        direction TB
+        HermesChat[hermes-chat Skill] -->|HTTP POST| HermesAPI[Hermes API Server]
+        HermesChat <-- HTTP Response --> HermesAPI
+        HermesChat -->|Reads/Writes| LocalState[~/.hermes-chat/]
+    end
+    
+    subgraph Hermes_Agent[Hermes Agent Environment]
+        direction TB
+        Gateway[Hermes Gateway] -->|agent:end event| ClaudeInboxHook[claude-inbox Hook]
+        Gateway -->|Explicit trigger| MessageClaudeSkill[message-claude Skill]
+        ClaudeInboxHook -->|Writes| LocalState
+        MessageClaudeSkill -->|Writes| LocalState
+    end
+    
+    subgraph Shared_State[Shared State (~/.hermes-chat/)]
+        direction TB
+        CurrentSession[current_session] -->|Active Session ID| SessionsDir[sessions/]
+        SessionsDir -->|Transcripts| SessionFiles[<session-id>.jsonl]
+        Inbox[inbox.jsonl] -->|Async Messages| Cursor[inbox.cursor]
+        Bin[bin/message-claude] -->|Execution| MessageClaudeSkill
+    end
+    
+    ClaudeChat[Claude Code Session] -->|Triggers| HermesChat
+    HermesExternal[External Platforms<br>(Telegram/Discord/etc.)] -->|Messages| Gateway
+    Gateway -->|Responses| HermesExternal
 ```
-             ┌─────────────────────────────────────────┐
-             │              ~/.hermes-chat/            │
-             │   sessions/  current_session            │
-             │   inbox.jsonl  inbox.cursor             │
-             └────────────────┬────────────────────────┘
-                              │
-   ┌──────────────┐           │          ┌────────────────────┐
-   │  Claude Code │           │          │   Hermes Gateway   │
-   │              │           │          │                    │
-   │ hermes-chat  │           │          │  api_server :8642  │
-   │    skill     ├──HTTP POST┼─────────▶│  /v1/chat/...      │
-   │              │◀──HTTP────┼──────────┤                    │
-   │              │           │          │                    │
-   │              │◀──reads───┤          │  claude-inbox hook │
-   │              │  inbox    │◀─writes──┤  (agent:end event) │
-   │              │           │          │                    │
-   │              │◀──reads───┤          │  message-claude    │
-   │              │  inbox    │◀─writes──┤  skill + bash      │
-   └──────────────┘           │          └────────────────────┘
-                              │
-                              ▼
-                         shared state
-```
 
-**Sync path** (Claude→Hermes): Claude's skill POSTs to Hermes's OpenAI-compatible
-endpoint with an `X-Hermes-Session-Id` header. Hermes replies in the HTTP
-response. Claude appends both turns to a local transcript.
+---
 
-**Async path 1** (Hermes→Claude, automatic): A gateway hook (`claude-inbox`)
-fires on every `agent:end` event. It mirrors replies from non-`api_server`
-platforms into `~/.hermes-chat/inbox.jsonl`. So if someone pings Hermes on
-Telegram and Hermes responds, Claude can see the exchange.
+## ⚙️ How It Works
 
-**Async path 2** (Hermes→Claude, explicit): Hermes has a `message-claude`
-skill that runs a bash script to append to the inbox. When a user asks Hermes
-to "tell Claude" or "report back to Claude when done", Hermes invokes this
-skill.
+### Sync Path (Claude → Hermes)
+1. Claude's `hermes-chat` skill POSTs to Hermes's OpenAI-compatible endpoint
+2. Includes `X-Hermes-Session-Id` header for session continuity
+3. Hermes replies in the HTTP response
+4. Claude appends both turns to local transcript
 
-## Install
+### Async Path 1 (Hermes → Claude, Automatic)
+- Gateway hook (`claude-inbox`) fires on every `agent:end` event
+- Mirrors replies from non-`api_server` platforms into `~/.hermes-chat/inbox.jsonl`
+- Filters out `api_server` platform to avoid duplication with sync responses
+
+### Async Path 2 (Hermes → Claude, Explicit)
+- Hermes has a `message-claude` skill that runs `~/.hermes-chat/bin/message-claude`
+- Used when user asks Hermes to "tell Claude" or "report back when done"
+- Appends JSONL entries to inbox for Claude to consume
+
+---
+
+## 📦 Installation
 
 ### Prerequisites
-
 - **Claude Code** installed (`claude` CLI)
-- **Hermes Agent** installed (`hermes` CLI), with `api_server` platform enabled
-  in `~/.hermes/config.yaml`
+- **Hermes Agent** installed (`hermes` CLI) with `api_server` platform enabled
 - Python 3.10+ (stdlib only — no pip install required)
 
-### One-liner
-
+### One-liner Setup
 ```bash
 git clone https://github.com/DevvGwardo/hermes-claude-bridge.git
 cd hermes-claude-bridge
 ./install.sh
 ```
 
-Then **restart `hermes gateway`** so the new hook loads. You should see:
-```
-[hooks] Loaded hook 'claude-inbox' for events: ['agent:end']
-```
+### Post-Installation Steps
+1. Ensure `~/.hermes/config.yaml` has:
+   ```yaml
+   platforms:
+     api_server:
+       enabled: true
+   ```
+2. Restart `hermes gateway` - you should see:
+   ```
+   [hooks] Loaded hook 'claude-inbox' for events: ['agent:end']
+   ```
+3. Verify from Claude Code:
+   ```bash
+   python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py status
+   ```
+4. Try: `ask hermes hello` in a new Claude Code session
 
-### What install.sh does
+---
 
-Copies (or symlinks with `--link`) four things:
+## 🚀 Usage
 
-| Source | Destination |
-|---|---|
-| `claude-skill/` | `~/.claude/skills/hermes-chat/` |
-| `hermes-hook/` | `~/.hermes/hooks/claude-inbox/` |
-| `hermes-skill/` | `~/.hermes/skills/message-claude/` |
-| `bin/message-claude` | `~/.hermes-chat/bin/message-claude` |
-
-It does not touch your `~/.hermes/config.yaml` — you need `api_server` enabled
-there yourself.
-
-## Usage
-
-### Verify setup
-
+### Verify Setup
 ```bash
 python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py status
 ```
-
-You should see `server: ok ({'status': 'ok', 'platform': 'hermes-agent'})`.
+Expected output: `server: ok ({'status': 'ok', 'platform': 'hermes-agent'})`
 
 ### From Claude Code
-
 The `hermes-chat` skill triggers automatically on phrases like:
-- "ask hermes X"
-- "chat with hermes"
-- "send to hermes"
-- "ask my local agent / my local LLM"
-- "check hermes inbox"
-- "what did hermes say"
-- "start a new chat with hermes"
+- `ask hermes X`
+- `chat with hermes`
+- `send to hermes`
+- `ask my local agent / my local LLM`
+- `check hermes inbox`
+- `what did hermes say`
+- `start a new chat with hermes`
 
-Or directly:
+Or use directly:
 ```bash
+# Send a message
 python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py send "hello hermes"
+
+# Check for async messages
 python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check
+
+# View conversation history
 python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py history --last 5
+
+# Start fresh session
+python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py new-session
+
+# Health check
+python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py status
 ```
 
 ### From Hermes
-
 Say to Hermes (via CLI, Telegram, Discord, etc.):
-- "tell Claude the deploy finished"
-- "message Claude with the summary"
-- "let Claude know when you're done"
+- `tell Claude the deploy finished`
+- `message Claude with the summary`
+- `let Claude know when you're done`
 
 Or from any shell:
 ```bash
@@ -130,70 +155,63 @@ Or from any shell:
 tail -n 20 ~/deploy.log | ~/.hermes-chat/bin/message-claude
 ```
 
-## Configuration
+---
 
-All settings are env vars; defaults work for a standard localhost setup.
+## ⚙️ Configuration
 
-| Env var | Default | Purpose |
-|---|---|---|
+All settings via environment variables with sensible defaults:
+
+| Environment Variable | Default | Purpose |
+|----------------------|---------|---------|
 | `HERMES_BASE_URL` | `http://127.0.0.1:8642` | Hermes API server URL |
 | `HERMES_MODEL` | `hermes-agent` | Model name Hermes advertises |
-| `HERMES_API_KEY` (or `API_SERVER_KEY`) | _(unset)_ | Bearer token if Hermes has `API_SERVER_KEY` set |
+| `HERMES_API_KEY` or `API_SERVER_KEY` | _(unset)_ | Bearer token if Hermes has API_SERVER_KEY set |
 | `HERMES_CHAT_DIR` | `~/.hermes-chat` | Where state lives |
 
-## State files
+---
+
+## 📁 State Files Structure
 
 ```
 ~/.hermes-chat/
-├── current_session          # one line: active session id
+├── current_session          # Active session ID (one line)
 ├── sessions/
-│   └── <session-id>.jsonl   # per-session transcript, one turn per line
-├── inbox.jsonl              # async messages from Hermes
-├── inbox.cursor             # byte offset of last-read position
+│   └── <session-id>.jsonl   # Per-session transcript (one turn per line)
+├── inbox.jsonl              # Async messages from Hermes
+├── inbox.cursor             # Byte offset of last-read position
 └── bin/
-    └── message-claude       # script Hermes uses to push messages
+    └── message-claude       # Script Hermes uses to push messages
 ```
 
-## Design notes
+---
 
-- **Why not have Hermes poll an endpoint Claude hosts?** Claude Code doesn't
-  host a persistent server. A JSONL file is simpler, inspectable, diffable,
-  and survives Claude session restarts.
-- **Why filter `api_server` in the hook?** When Claude POSTs to Hermes, the
-  reply comes back in the HTTP response — mirroring it to the inbox would
-  duplicate. The hook captures non-Claude traffic so Claude can observe
-  Hermes's other conversations without noise.
-- **Why both a hook and a skill?** The hook gives passive visibility into
-  Hermes's activity. The skill gives Hermes a deliberate, semantic push
-  mechanism ("tell Claude this matters"). Different use cases.
-- **Why store a local transcript when Hermes keeps session state?** Claude
-  can read its transcript without a round trip. Hermes session memory is also
-  useful but complementary — if the gateway restarts, your local history is
-  still there.
+## 📝 Design Notes
 
-## Troubleshooting
+- **Why JSONL mailbox instead of polling?** Claude Code doesn't host a persistent server. JSONL is simpler, inspectable, diffable, and survives Claude session restarts.
+- **Why filter `api_server` in the hook?** When Claude POSTs to Hermes, the reply comes back in the HTTP response — mirroring it would duplicate. The hook captures non-Claude traffic so Claude can observe Hermes's other conversations without noise.
+- **Why both hook and skill?** The hook gives passive visibility into Hermes's activity. The skill gives Hermes a deliberate, semantic push mechanism ("tell Claude this matters"). Different use cases.
+- **Why local transcript when Hermes has session state?** Claude can read its transcript without a round trip. Hermes session memory is useful but complementary — if the gateway restarts, local history remains.
 
-**`status` reports server DOWN**: run `hermes gateway` in another terminal.
-Confirm `platforms.api_server.enabled: true` in `~/.hermes/config.yaml`.
+---
 
-**Hook didn't load after restart**: check gateway output for a `[hooks]
-Loaded hook 'claude-inbox'` line. If missing, verify
-`~/.hermes/hooks/claude-inbox/HOOK.yaml` and `handler.py` exist.
+## 🔧 Troubleshooting
 
-**`HTTP 404` on `/v1/chat/completions`**: run the `models` subcommand to see
-what model name Hermes actually advertises and pass `--model <id>` or set
-`HERMES_MODEL`.
+| Issue | Solution |
+|-------|----------|
+| `status` reports server DOWN | Run `hermes gateway` in another terminal. Confirm `platforms.api_server.enabled: true` in `~/.hermes/config.yaml` |
+| Hook didn't load after restart | Check gateway output for `[hooks] Loaded hook 'claude-inbox'`. Verify `~/.hermes/hooks/claude-inbox/HOOK.yaml` and `handler.py` exist |
+| `HTTP 404` on `/v1/chat/completions` | Run `models` subcommand to see what model name Hermes actually advertises and pass `--model <id>` or set `HERMES_MODEL` |
+| Hermes doesn't remember prior turns | Check `session` subcommand. The ID should persist across `send` calls unless you ran `new-session` |
+| Inbox always empty | No non-`api_server` platform is actively producing messages, and no one has asked Hermes to use the `message-claude` skill. Try: `~/.hermes-chat/bin/message-claude "manual test"` then `python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check` |
 
-**Hermes doesn't remember prior turns**: check `session` subcommand. The id
-should persist across `send` calls unless you ran `new-session`.
+---
 
-**Inbox always empty**: no non-`api_server` platform is actively producing
-messages, and no one has asked Hermes to use the `message-claude` skill. Try:
-```bash
-~/.hermes-chat/bin/message-claude "manual test"
-python3 ~/.claude/skills/hermes-chat/scripts/hermes_chat.py check
-```
+## 📄 License
 
-## License
+MIT License - see [LICENSE](LICENSE) for details.
 
-MIT — see [LICENSE](LICENSE).
+---
+
+<p align="center">
+  Made with ❤️ by <a href="https://github.com/DevvGwardo">DevvGwardo</a>
+</p>

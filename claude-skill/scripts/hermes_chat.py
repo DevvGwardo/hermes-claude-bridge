@@ -40,6 +40,11 @@ from pathlib import Path
 DEFAULT_BASE_URL = os.environ.get("HERMES_BASE_URL", "http://127.0.0.1:8642")
 DEFAULT_MODEL = os.environ.get("HERMES_MODEL", "hermes-agent")
 API_KEY = os.environ.get("HERMES_API_KEY") or os.environ.get("API_SERVER_KEY")
+# Hermes agent loops can run tool chains for many minutes. The HTTP request
+# stays open until the agent loop finishes. 900s (15 min) gives room for
+# multi-step tool work without false-failing on slow tasks. Override with
+# HERMES_TIMEOUT.
+DEFAULT_TIMEOUT = int(os.environ.get("HERMES_TIMEOUT", "900"))
 
 STATE_DIR = Path(os.environ.get("HERMES_CHAT_DIR", str(Path.home() / ".hermes-chat")))
 SESSIONS_DIR = STATE_DIR / "sessions"
@@ -81,7 +86,10 @@ def append_transcript(session_id: str, role: str, content: str) -> None:
         f.write(json.dumps(entry) + "\n")
 
 
-def http_post_json(url: str, body: dict, extra_headers: dict | None = None) -> dict:
+def http_post_json(
+    url: str, body: dict, extra_headers: dict | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> dict:
     headers = {"Content-Type": "application/json"}
     if API_KEY:
         headers["Authorization"] = f"Bearer {API_KEY}"
@@ -90,17 +98,35 @@ def http_post_json(url: str, body: dict, extra_headers: dict | None = None) -> d
     req = urllib.request.Request(
         url, data=json.dumps(body).encode(), headers=headers, method="POST"
     )
-    with urllib.request.urlopen(req, timeout=300) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
 
 
-def http_get_json(url: str) -> dict:
+def http_get_json(url: str, timeout: int = 30) -> dict:
     headers = {}
     if API_KEY:
         headers["Authorization"] = f"Bearer {API_KEY}"
     req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
+
+
+def looks_degenerate(text: str) -> bool:
+    """Cheap heuristic for a known Nemotron failure pattern: very short output
+    consisting of a single-word acknowledgment with repeated digits / garbage.
+    We keep this conservative so we never flag a legitimate short answer."""
+    if not text:
+        return False
+    stripped = text.strip()
+    if len(stripped) > 24:
+        return False
+    # patterns like "Okay,000", "OK,0000", "Sure.0000", "Done,00"
+    import re
+    return bool(re.fullmatch(
+        r"(okay|ok|sure|done|yes|alright|got it)[.,]?\s*0{2,}\.?",
+        stripped,
+        re.IGNORECASE,
+    ))
 
 
 def cmd_send(args: argparse.Namespace) -> int:
@@ -120,18 +146,34 @@ def cmd_send(args: argparse.Namespace) -> int:
     url = f"{args.base_url}/v1/chat/completions"
     try:
         result = http_post_json(
-            url, body, extra_headers={"X-Hermes-Session-Id": session_id}
+            url, body,
+            extra_headers={"X-Hermes-Session-Id": session_id},
+            timeout=args.timeout,
         )
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
         print(f"HTTP {e.code} from Hermes: {detail}", file=sys.stderr)
         return 1
     except urllib.error.URLError as e:
+        # Timeout comes through here as a socket.timeout. Hermes's agent loop
+        # may have kept running server-side even though our connection died —
+        # telling the user so they can check the session instead of retrying.
         print(
-            f"Could not reach Hermes at {args.base_url}: {e.reason}\n"
-            "Is `hermes gateway` running with api_server enabled?",
+            f"Could not reach Hermes at {args.base_url}: {e.reason}",
             file=sys.stderr,
         )
+        if "timed out" in str(e.reason).lower():
+            print(
+                f"Hermes may still be working on this turn (timeout={args.timeout}s).\n"
+                f"Check the session file at ~/.hermes/sessions/session_{session_id}.json\n"
+                f"or raise --timeout / HERMES_TIMEOUT for next time.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "Is `hermes gateway` running with api_server enabled?",
+                file=sys.stderr,
+            )
         return 1
 
     try:
@@ -139,6 +181,17 @@ def cmd_send(args: argparse.Namespace) -> int:
     except (KeyError, IndexError, TypeError):
         print(f"Unexpected response shape: {json.dumps(result)[:500]}", file=sys.stderr)
         return 1
+
+    if looks_degenerate(reply):
+        # Nemotron-class models sometimes collapse to "Okay,000"-style junk
+        # under long/messy context. Surface this instead of returning silent
+        # garbage so the caller knows to reset or switch models.
+        print(
+            f"warning: Hermes returned a degenerate-looking reply: {reply!r}\n"
+            f"This is a known Nemotron failure mode under large tool-chain contexts.\n"
+            f"Try `new-session` to clear context, or switch the model in ~/.hermes/config.yaml.",
+            file=sys.stderr,
+        )
 
     # Only record the turn after we know the reply came back — keeps the
     # transcript aligned with what Hermes actually saw/answered.
@@ -269,6 +322,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("message")
     s.add_argument("--session", help="Override session id for this call")
     s.add_argument("--system", help="System prompt for this call")
+    s.add_argument(
+        "--timeout", type=int, default=DEFAULT_TIMEOUT,
+        help=f"HTTP timeout in seconds (default {DEFAULT_TIMEOUT}, or $HERMES_TIMEOUT)",
+    )
     s.add_argument("--verbose", "-v", action="store_true")
     s.set_defaults(func=cmd_send)
 
